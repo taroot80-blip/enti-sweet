@@ -8,6 +8,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.KS_B64 != '' && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@v4
       - name: Copy store into assets
@@ -25,6 +27,22 @@ jobs:
         run: |
           gradle :app:assembleDebug --no-daemon
           mkdir -p ../out && cp app/build/outputs/apk/debug/app-debug.apk "../out/Enti-Sweet.apk"
+      - name: Build Play bundle (AAB) with the upload key
+        if: ${{ env.HAS_KEY == 'yes' }}
+        working-directory: android
+        env:
+          KEY_B64: ${{ secrets.KS_B64 }}
+          UPLOAD_PASSWORD: ${{ secrets.KS_PASSWORD }}
+          UPLOAD_ALIAS: enti-sweet-upload
+        run: |
+          printf '%s' "$KEY_B64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/upload.jks"
+          if ! keytool -list -keystore "$RUNNER_TEMP/upload.jks" -storepass:env UPLOAD_PASSWORD -alias "$UPLOAD_ALIAS" > /dev/null 2>&1; then
+            echo "::error::مفتاح الرفع لا يُقرأ: تحقق من نص المفتاح وكلمة السر"; rm -f "$RUNNER_TEMP/upload.jks"; exit 1
+          fi
+          gradle :app:bundleRelease --no-daemon
+          cp app/build/outputs/bundle/release/app-release.aab ../out/Enti-Sweet.aab
+          jarsigner -keystore "$RUNNER_TEMP/upload.jks" -storepass:env UPLOAD_PASSWORD -keypass:env UPLOAD_PASSWORD -sigalg SHA256withRSA -digestalg SHA-256 ../out/Enti-Sweet.aab "$UPLOAD_ALIAS"
+          rm -f "$RUNNER_TEMP/upload.jks"
       - uses: actions/upload-artifact@v4
         with: { name: enti-sweet-apk, path: out/ }
       - name: Publish latest APK
@@ -34,3 +52,4 @@ jobs:
           gh release delete enti-sweet-latest --yes --cleanup-tag 2>/dev/null || true
           gh release create enti-sweet-latest out/Enti-Sweet.apk --target main --title "Enti Sweet — أحدث APK" \
             --notes "Enti-Sweet.apk للتثبيت المباشر على هاتف أندرويد."
+          if [ -f out/Enti-Sweet.aab ]; then gh release upload enti-sweet-latest out/Enti-Sweet.aab --clobber; fi
